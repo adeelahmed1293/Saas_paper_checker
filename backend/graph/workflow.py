@@ -7,6 +7,23 @@ from langchain_groq import ChatGroq
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
 from langgraph.graph import StateGraph, START, END
+from utils.model_loader import get_model
+
+# ─────────────────────────────────────────────────────────
+# LAZY-LOADED MODELS (loaded only on first use)
+# ─────────────────────────────────────────────────────────
+_embedder = None
+_model = None
+
+def get_embedder():
+    """Lazy-load embedder on first use"""
+    global _embedder, _model
+    if _embedder is None:
+        _model = get_model()
+        _embedder = _model
+    return _embedder
+
+
 
 # ─────────────────────────────────────────────────────────
 # MODELS
@@ -93,7 +110,6 @@ llm = ChatGroq(
     temperature=0.1
 )
 
-embedder = SentenceTransformer("all-MiniLM-L6-v2")
 
 
 # ─────────────────────────────────────────────────────────
@@ -158,6 +174,7 @@ async def node_compute_similarity(state: AssessmentState):
     s = " ".join(q.answer for q in student.questions)
 
     def compute():
+        embedder = get_embedder()
         return float(cosine_similarity(
             embedder.encode([t]),
             embedder.encode([s])

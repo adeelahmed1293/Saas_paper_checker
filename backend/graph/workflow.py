@@ -8,12 +8,16 @@ from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
 from langgraph.graph import StateGraph, START, END
 from utils.model_loader import get_model
+from dotenv import load_dotenv
+load_dotenv()
 
 # ─────────────────────────────────────────────────────────
 # LAZY-LOADED MODELS (loaded only on first use)
 # ─────────────────────────────────────────────────────────
 _embedder = None
 _model = None
+_llm = None
+_workflow = None
 
 def get_embedder():
     """Lazy-load embedder on first use"""
@@ -23,6 +27,34 @@ def get_embedder():
         _embedder = _model
     return _embedder
 
+def get_llm():
+    """Lazy-load LLM on first use"""
+    global _llm
+    if _llm is None:
+        _llm = ChatGroq(
+            model="llama-3.3-70b-versatile",
+            temperature=0.1
+        )
+    return _llm
+
+def get_workflow():
+    """Lazy-load workflow on first use"""
+    global _workflow
+    if _workflow is None:
+        g = StateGraph(AssessmentState)
+        g.add_node("eval", node_evaluate_questions)
+        g.add_node("sim", node_compute_similarity)
+        g.add_node("plag", node_check_plagiarism)
+        g.add_node("final", node_overall_evaluator)
+        g.add_edge(START, "eval")
+        g.add_edge(START, "sim")
+        g.add_edge(START, "plag")
+        g.add_edge("eval", "final")
+        g.add_edge("sim", "final")
+        g.add_edge("plag", "final")
+        g.add_edge("final", END)
+        _workflow = g.compile()
+    return _workflow
 
 
 # ─────────────────────────────────────────────────────────
@@ -88,28 +120,12 @@ class PlagiarismSchema(BaseModel):
 class AssessmentState(TypedDict):
     teacher_doc: dict
     student_doc: dict
-
     question_results: list
     similarity_score: float
     plagiarism_pct: float
-
     ai_results: dict
     overall_score: int
     ai_confidence_pct: int
-
-
-# ─────────────────────────────────────────────────────────
-# LLM + EMBEDDINGS
-# ─────────────────────────────────────────────────────────
-from dotenv import load_dotenv
-load_dotenv()
-
-
-llm = ChatGroq(
-    model="llama-3.3-70b-versatile",
-    temperature=0.1
-)
-
 
 
 # ─────────────────────────────────────────────────────────
@@ -121,14 +137,12 @@ async def node_evaluate_questions(state: AssessmentState):
     teacher = TeacherQADocument(**state["teacher_doc"])
     student = StudentQADocument(**state["student_doc"])
 
-    structured_llm = llm.with_structured_output(QuestionResult)
+    structured_llm = get_llm().with_structured_output(QuestionResult)
 
     student_map = {q.id: q for q in student.questions}
 
     async def _eval_one(tq: TeacherQAItem):
-
         sq = student_map.get(tq.id)
-
         prompt = f"""
 You are a strict academic evaluator.
 
@@ -146,9 +160,7 @@ STUDENT: {sq.answer if sq else "No answer"}
 MAX_SCORE: {tq.marks}
 RUBRIC: {tq.rubric or "Use reference answer"}
 """
-
         result = await structured_llm.ainvoke(prompt)
-
         return {
             **result.model_dump(),
             "num": tq.question_no,
@@ -157,7 +169,6 @@ RUBRIC: {tq.rubric or "Use reference answer"}
         }
 
     results = await asyncio.gather(*[_eval_one(q) for q in teacher.questions])
-
     return {"question_results": results}
 
 
@@ -181,7 +192,6 @@ async def node_compute_similarity(state: AssessmentState):
         )[0][0]) * 100
 
     score = await asyncio.to_thread(compute)
-
     return {"similarity_score": round(score, 2)}
 
 
@@ -192,20 +202,16 @@ async def node_compute_similarity(state: AssessmentState):
 async def node_check_plagiarism(state: AssessmentState):
 
     student = StudentQADocument(**state["student_doc"])
-
-    structured_llm = llm.with_structured_output(PlagiarismSchema)
+    structured_llm = get_llm().with_structured_output(PlagiarismSchema)
 
     text = "\n".join(q.answer for q in student.questions)
-
     prompt = f"""
 Estimate plagiarism likelihood (0–100).
 
 Text:
 {text}
 """
-
     result = await structured_llm.ainvoke(prompt)
-
     return {"plagiarism_pct": result.plagiarism_pct}
 
 
@@ -222,7 +228,7 @@ async def node_overall_evaluator(state: AssessmentState):
 
     overall = round((total_got / total_max) * 100) if total_max else 0
 
-    structured_llm = llm.with_structured_output(OverallMeta)
+    structured_llm = get_llm().with_structured_output(OverallMeta)
 
     prompt = f"""
 Summarize performance.
@@ -230,7 +236,6 @@ Summarize performance.
 Score: {overall}
 Results: {results}
 """
-
     meta = await structured_llm.ainvoke(prompt)
 
     ai_results = AIResults(
@@ -244,27 +249,3 @@ Results: {results}
         "ai_confidence_pct": meta.ai_confidence_pct,
         "ai_results": ai_results.model_dump()
     }
-
-
-# ─────────────────────────────────────────────────────────
-# GRAPH
-# ─────────────────────────────────────────────────────────
-
-graph = StateGraph(AssessmentState)
-
-graph.add_node("eval", node_evaluate_questions)
-graph.add_node("sim", node_compute_similarity)
-graph.add_node("plag", node_check_plagiarism)
-graph.add_node("final", node_overall_evaluator)
-
-graph.add_edge(START, "eval")
-graph.add_edge(START, "sim")
-graph.add_edge(START, "plag")
-
-graph.add_edge("eval", "final")
-graph.add_edge("sim", "final")
-graph.add_edge("plag", "final")
-
-graph.add_edge("final", END)
-
-workflow = graph.compile()

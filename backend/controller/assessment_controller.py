@@ -1,8 +1,7 @@
 # controller/assessment_controller.py
 
 from fastapi import HTTPException
-from supabase import create_client
-from graph.workflow import workflow
+from graph.workflow import get_workflow
 import os
 from db.supabase_client import supabase
 
@@ -39,14 +38,14 @@ async def run_assessment(teacher_doc: dict, student_doc: dict, user_id: str) -> 
 
     # ── 4. Run the LangGraph pipeline ─────────────────────────────────────────
     try:
-        result = await workflow.ainvoke({
-            "teacher_doc":      teacher_doc,
-            "student_doc":      student_doc,
-            "question_results": [],
-            "similarity_score": 0.0,
-            "plagiarism_pct":   0.0,
-            "ai_results":       {},
-            "overall_score":    0,
+        result = await get_workflow().ainvoke({
+            "teacher_doc":       teacher_doc,
+            "student_doc":       student_doc,
+            "question_results":  [],
+            "similarity_score":  0.0,
+            "plagiarism_pct":    0.0,
+            "ai_results":        {},
+            "overall_score":     0,
             "ai_confidence_pct": 0,
         })
 
